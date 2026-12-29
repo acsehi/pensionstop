@@ -447,6 +447,10 @@ input[type=number] { -moz-appearance: textfield; }
   flex-wrap: wrap;
 }
 
+.legend-item {
+  white-space: nowrap;
+}
+
 .legend-dot {
   display: inline-block;
   width: 10px;

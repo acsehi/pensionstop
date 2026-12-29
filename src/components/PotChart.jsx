@@ -78,21 +78,32 @@ export default function PotChart({ result, inputs }) {
   const showStatePensionLine =
     includeStatePension && statePensionAge > retirementAge && statePensionAge < lastAge;
 
+  // Labels sit above the plot, one row each so close ages don't overlap, and extend towards the
+  // middle of the chart so they aren't cut off at its edges.
+  const lineLabel = (value, age, fill, row) => ({
+    value,
+    position: 'top',
+    offset: 5 + row * 15,
+    textAnchor: age > (currentAge + lastAge) / 2 ? 'end' : 'start',
+    fontSize: 11,
+    fill,
+  });
+
   return (
     <div className="chart-section">
       <h3>Pot Size Over Time</h3>
       <p className="chart-subtitle">
-        <span className="legend-dot" style={{ background: '#2a52a4' }} /> Target – real (today's £)
-        &nbsp;·&nbsp;
-        <span className="legend-dot" style={{ background: '#7b9de0' }} /> Target – nominal (actual £)
-        &nbsp;·&nbsp;
-        <span className="legend-dot" style={{ background: '#00a878' }} /> Current pot – real
-        &nbsp;·&nbsp;
-        <span className="legend-dot" style={{ background: '#66d4b0' }} /> Current pot – nominal
-        &nbsp;·&nbsp; Stop at {GBP_FULL.format(stopPotToday)} today (today's £)
+        <span className="legend-item"><span className="legend-dot" style={{ background: '#2a52a4' }} /> Target – real (today's £)</span>
+        {' · '}
+        <span className="legend-item"><span className="legend-dot" style={{ background: '#7b9de0' }} /> Target – nominal (actual £)</span>
+        {' · '}
+        <span className="legend-item"><span className="legend-dot" style={{ background: '#00a878' }} /> Current pot – real</span>
+        {' · '}
+        <span className="legend-item"><span className="legend-dot" style={{ background: '#66d4b0' }} /> Current pot – nominal</span>
+        {' · '}Stop at {GBP_FULL.format(stopPotToday)} today (today's £)
       </p>
       <ResponsiveContainer width="100%" height={340}>
-        <LineChart data={chartData} margin={{ top: 10, right: 20, left: 10, bottom: 5 }}>
+        <LineChart data={chartData} margin={{ top: showStatePensionLine ? 35 : 20, right: 20, left: 10, bottom: 15 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="#e0e4ef" />
           <XAxis
             dataKey="age"
@@ -105,9 +116,9 @@ export default function PotChart({ result, inputs }) {
             width={65}
           />
           <Tooltip content={<CustomTooltip />} />
-          <ReferenceLine x={retirementAge} stroke="#e05c2a" strokeDasharray="4 3" label={{ value: `Retire ${retirementAge}`, position: 'top', fontSize: 11, fill: '#e05c2a' }} />
+          <ReferenceLine x={retirementAge} stroke="#e05c2a" strokeDasharray="4 3" label={lineLabel(`Retire ${retirementAge}`, retirementAge, '#e05c2a', 0)} />
           {showStatePensionLine && (
-            <ReferenceLine x={statePensionAge} stroke="#7b3fa0" strokeDasharray="4 3" label={{ value: `State Pension ${statePensionAge}`, position: 'top', fontSize: 11, fill: '#7b3fa0' }} />
+            <ReferenceLine x={statePensionAge} stroke="#7b3fa0" strokeDasharray="4 3" label={lineLabel(`State Pension ${statePensionAge}`, statePensionAge, '#7b3fa0', 1)} />
           )}
           <Line type="monotone" dataKey="targetReal"    name="Target (today's £)"  stroke="#2a52a4" strokeWidth={2.5} dot={false} connectNulls={false} />
           <Line type="monotone" dataKey="targetNominal" name="Target (nominal £)"   stroke="#7b9de0" strokeWidth={1.5} strokeDasharray="5 3" dot={false} connectNulls={false} />
