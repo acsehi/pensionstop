@@ -146,16 +146,10 @@ export function calculatePensionStop({
   // The Lump Sum Allowance is fixed in cash terms, so it is worth less in today's money by retirement.
   const lumpSumCap = TAX_FREE_LUMP_SUM / inflationFactor;
 
-  /**
-   * Split a pot at retirement into upfront tax-free cash and the drawdown pot. Any tax-free
-   * entitlement not taken upfront is spread across withdrawals as a tax-free share of each one.
-   */
+  /** Split a pot at retirement into upfront tax-free cash and the drawdown pot. */
   function splitPot(total) {
-    const entitlement = Math.min((MAX_TAX_FREE_PCT / 100) * total, lumpSumCap);
     const lumpSum = Math.min(p * total, lumpSumCap);
-    const drawdownPot = total - lumpSum;
-    const taxFreeShare = drawdownPot > 0 ? Math.max(0, entitlement - lumpSum) / drawdownPot : 0;
-    return { total, lumpSum, drawdownPot, taxFreeShare };
+    return { total, lumpSum, drawdownPot: total - lumpSum };
   }
 
   /** Total pot at retirement whose drawdown pot (after any lump sum) equals `drawdownPot`. */
@@ -166,61 +160,89 @@ export function calculatePensionStop({
   }
 
   /**
-   * Smallest pot at retirement whose drawdown pot funds `withdrawalsFor(taxFreeShare)`
-   * (one amount per retirement year) until the target age. Solved by bisection because the
-   * tax-free share depends on the pot size once the Lump Sum Allowance applies.
+   * Smallest pot at retirement whose drawdown pot funds `withdrawalsFor(lumpSum)` (one amount
+   * per retirement year) until the target age. Solved by bisection because the lump sum, and
+   * the tax-free allowance left after it, depend on the pot size.
    */
   function solvePot(withdrawalsFor) {
     const shortfall = (total) => {
-      const { drawdownPot, taxFreeShare } = splitPot(total);
-      return presentValue(withdrawalsFor(taxFreeShare), r) - drawdownPot;
+      const { lumpSum, drawdownPot } = splitPot(total);
+      return presentValue(withdrawalsFor(lumpSum), r) - drawdownPot;
     };
     let lo = 0;
-    let hi = 1;
-    while (shortfall(hi) > 0 && hi < 1e15) hi *= 2;
-    for (let i = 0; i < 80; i++) {
-      const mid = (lo + hi) / 2;
-      if (shortfall(mid) > 0) lo = mid;
-      else hi = mid;
+    let hi = 0; // stays 0 when the State Pension covers everything
+    if (shortfall(0) > 0) {
+      hi = 1;
+      while (shortfall(hi) > 0 && hi < 1e15) hi *= 2;
+      for (let i = 0; i < 80; i++) {
+        const mid = (lo + hi) / 2;
+        if (shortfall(mid) > 0) lo = mid;
+        else hi = mid;
+      }
     }
     const split = splitPot(hi);
-    return { ...split, withdrawals: withdrawalsFor(split.taxFreeShare) };
+    return { ...split, withdrawals: withdrawalsFor(split.lumpSum) };
   }
 
   const retirementAges = Array.from({ length: yearsInRetirement }, (_, k) => retirementAge + k);
   const desiredWithdrawalAt = (age) => Math.max(0, annualDrawdown - statePensionAt(age));
-  // Largest withdrawal keeping taxable income (taxable share of withdrawal + State Pension)
-  // within the basic-rate band.
-  const maxBasicRateWithdrawalAt = (age, taxFreeShare) =>
-    Math.max(0, thresholdAt(age) - statePensionAt(age)) / (1 - taxFreeShare);
+
+  // Tax-free cash not taken upfront makes this share of each withdrawal tax-free, until the
+  // Lump Sum Allowance is used up. After that withdrawals are fully taxable.
+  const spreadTaxFreeShare = (MAX_TAX_FREE_PCT / 100 - p) / (1 - p);
+
+  /**
+   * Year-by-year withdrawals: the desired amount, limited to what keeps taxable income (taxable
+   * part of the withdrawal + State Pension) within the basic-rate band.
+   */
+  function basicRatePlan(lumpSum) {
+    let allowance = TAX_FREE_LUMP_SUM - lumpSum * inflationFactor; // in cash terms
+    return retirementAges.map((age) => {
+      const priceLevel = Math.pow(1 + inflation, age - currentAge);
+      const taxFreeLeft = Math.max(0, allowance) / priceLevel;
+      const taxableRoom = Math.max(0, thresholdAt(age) - statePensionAt(age));
+      const withdrawal = Math.min(
+        desiredWithdrawalAt(age),
+        taxableRoom / (1 - spreadTaxFreeShare),
+        taxableRoom + taxFreeLeft,
+      );
+      const taxFree = Math.min(spreadTaxFreeShare * withdrawal, taxFreeLeft);
+      allowance -= taxFree * priceLevel;
+      return { age, withdrawal, taxFree };
+    });
+  }
 
   // --- Criterion 1: Sufficiency — fund the desired income every year until the target age ---
   const sufficiency = solvePot(() => retirementAges.map(desiredWithdrawalAt));
 
   // --- Criterion 2: 40% tax band — never withdraw more than keeps you in the basic-rate band ---
-  const plan = solvePot((taxFreeShare) =>
-    retirementAges.map((age) =>
-      Math.min(desiredWithdrawalAt(age), maxBasicRateWithdrawalAt(age, taxFreeShare)),
-    ),
-  );
-  const taxBreachesThreshold = plan.total < sufficiency.total - 0.01;
-  const triggeringCriterion = taxBreachesThreshold ? 'tax' : 'sufficiency';
+  const plan = solvePot((lumpSum) => basicRatePlan(lumpSum).map((year) => year.withdrawal));
 
-  const incomePlan = retirementAges.map((age, k) => {
-    const withdrawal = plan.withdrawals[k];
+  const incomePlan = basicRatePlan(plan.lumpSum).map(({ age, withdrawal, taxFree }) => {
     const sp = statePensionAt(age);
     return {
       age,
       withdrawal,
+      taxFree,
       statePension: sp,
       income: withdrawal + sp,
-      taxableIncome: withdrawal * (1 - plan.taxFreeShare) + sp,
+      taxableIncome: withdrawal - taxFree + sp,
       threshold: thresholdAt(age),
       capped: withdrawal < desiredWithdrawalAt(age) - 0.01,
     };
   });
-  const firstTaxCappedAge = incomePlan.find((year) => year.capped)?.age ?? null;
+  const firstCappedYear = incomePlan.find((year) => year.capped);
+  const taxBreachesThreshold = firstCappedYear !== undefined;
+  const triggeringCriterion = taxBreachesThreshold ? 'tax' : 'sufficiency';
   const effectiveIncomeFirstYear = incomePlan[0]?.income ?? 0;
+
+  // Nothing is left to spread once the upfront lump sum uses the whole allowance.
+  const taxFreeShare = lumpSumCap - plan.lumpSum > 0.01 ? spreadTaxFreeShare : 0;
+  // First age at which the allowance no longer covers the full tax-free share.
+  const taxFreeCashEndAge =
+    taxFreeShare > 0
+      ? (incomePlan.find((year) => year.taxFree < taxFreeShare * year.withdrawal - 0.01)?.age ?? null)
+      : null;
 
   const planWithdrawalAt = (age) => plan.withdrawals[age - retirementAge] ?? desiredWithdrawalAt(age);
 
@@ -299,15 +321,16 @@ export function calculatePensionStop({
 
     // Criterion 2
     taxBreachesThreshold,
-    firstTaxCappedAge,
+    firstTaxCappedAge: firstCappedYear?.age ?? null,
+    firstTaxCappedIncome: firstCappedYear?.income ?? null,
     thresholdAtRetirement: thresholdAt(retirementAge),
-    taxFreeShare: plan.taxFreeShare,
+    taxFreeShare,
+    taxFreeCashEndAge, // null if the allowance lasts to the target age
 
     // Effective target
     effectivePotAtRetirement,
     triggeringCriterion,
     incomePlan,
-    effectiveIncomeFirstYear,
 
     // Lump sum
     lumpSumPct,

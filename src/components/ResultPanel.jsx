@@ -16,8 +16,9 @@ function pct(x, dp = 1) {
   return `${(x * 100).toFixed(dp)}%`;
 }
 
-function untilLabel(age) {
+function untilLabel(age, retirementAge) {
   if (age === Infinity) return 'indefinitely ♾️';
+  if (age < retirementAge + 1 - 1e-6) return 'for less than a year';
   return `until age ${Math.floor(age + 1e-6)}`;
 }
 
@@ -48,11 +49,12 @@ export default function ResultPanel({ result, inputs }) {
     sufficiencyLumpSum,
     taxBreachesThreshold,
     firstTaxCappedAge,
+    firstTaxCappedIncome,
     thresholdAtRetirement,
     taxFreeShare,
+    taxFreeCashEndAge,
     effectivePotAtRetirement,
     triggeringCriterion,
-    effectiveIncomeFirstYear,
     lumpSumPct,
     lumpSumAmount,
     lumpSumCapped,
@@ -77,6 +79,23 @@ export default function ResultPanel({ result, inputs }) {
 
   const incomeLabel = includeStatePension ? 'before tax, including State Pension' : 'before tax';
   const nextMilestone = targetMilestones[0];
+  const capStartsLater = taxBreachesThreshold && firstTaxCappedAge > retirementAge;
+
+  // The income the target pot is sized to fund.
+  const plannedIncome = !taxBreachesThreshold ? (
+    <>
+      your <strong>{fmt(annualDrawdown)}/yr</strong> income ({incomeLabel})
+    </>
+  ) : capStartsLater ? (
+    <>
+      your <strong>{fmt(annualDrawdown)}/yr</strong> income ({incomeLabel}), capped to stay out of the
+      40% band from age {firstTaxCappedAge} (<strong>{fmt(firstTaxCappedIncome)}/yr</strong> that year),
+    </>
+  ) : (
+    <>
+      an income capped at <strong>{fmt(firstTaxCappedIncome)}/yr</strong> in the first year ({incomeLabel})
+    </>
+  );
 
   return (
     <section className="result-panel" aria-label="Results">
@@ -90,8 +109,18 @@ export default function ResultPanel({ result, inputs }) {
               target of <strong>{fmt(stopPotToday)}</strong>. Left to grow at {pct(r, 2)}/yr after
               inflation ({pct(r_nominal)} before), it will be worth{' '}
               <strong>{fmt(projectedPotAtRetirement)}</strong> in today&rsquo;s money (
-              {fmt(nominalProjectedPotAtRetirement)} in future £) by age {retirementAge}, funding your
-              income <strong>{untilLabel(depletionAgeCurrentPot)}</strong>.
+              {fmt(nominalProjectedPotAtRetirement)} in future £) by age {retirementAge}, funding{' '}
+              {taxBreachesThreshold ? (
+                <>
+                  {plannedIncome} until at least <strong>age {targetAge}</strong>. Taking your full{' '}
+                  {fmt(annualDrawdown)}/yr instead, it would last{' '}
+                  <strong>{untilLabel(depletionAgeCurrentPot, retirementAge)}</strong>.
+                </>
+              ) : (
+                <>
+                  {plannedIncome} <strong>{untilLabel(depletionAgeCurrentPot, retirementAge)}</strong>.
+                </>
+              )}
             </p>
           </>
         ) : (
@@ -117,17 +146,7 @@ export default function ResultPanel({ result, inputs }) {
                   {lumpSumCapped ? ', capped at HMRC limit' : ''}) is taken tax-free,
                 </>
               )}{' '}
-              funding{' '}
-              {taxBreachesThreshold ? (
-                <>
-                  an income capped at <strong>{fmt(effectiveIncomeFirstYear)}/yr</strong> in the first year
-                </>
-              ) : (
-                <>
-                  your <strong>{fmt(annualDrawdown)}/yr</strong> income
-                </>
-              )}{' '}
-              ({incomeLabel}) until <strong>age {targetAge}</strong>.
+              funding {plannedIncome} until <strong>age {targetAge}</strong>.
             </p>
           </>
         )}
@@ -140,7 +159,7 @@ export default function ResultPanel({ result, inputs }) {
           <p>
             Your desired income of <strong>{fmt(annualDrawdown)}/year</strong> would push your taxable
             income above the higher-rate threshold
-            {firstTaxCappedAge > retirementAge ? ` from age ${firstTaxCappedAge}` : ''}, so part of it
+            {capStartsLater ? ` from age ${firstTaxCappedAge}` : ''}, so part of it
             would be taxed at 40%. The threshold is frozen at {fmt(HIGHER_RATE_THRESHOLD)} until April
             2031 — worth about <strong>{fmt(thresholdAtRetirement)}</strong> in today&rsquo;s money by
             the time you retire.
@@ -155,7 +174,10 @@ export default function ResultPanel({ result, inputs }) {
             {taxFreeShare > 0 ? (
               <>
                 {pct(taxFreeShare)} of each pension withdrawal is tax-free (the tax-free cash you
-                don&rsquo;t take upfront), so that part doesn&rsquo;t count.
+                don&rsquo;t take upfront), so that part doesn&rsquo;t count
+                {taxFreeCashEndAge !== null &&
+                  ` — until age ${taxFreeCashEndAge}, when the ${fmt(TAX_FREE_LUMP_SUM)} allowance runs out`}
+                .
               </>
             ) : (
               <>Pension withdrawals are fully taxable because your tax-free cash is taken upfront.</>
@@ -163,7 +185,8 @@ export default function ResultPanel({ result, inputs }) {
           </p>
           <p>
             The stop-pot target has been capped so your taxable income stays within the basic-rate band
-            — an income of {fmt(effectiveIncomeFirstYear)}/yr in your first year of retirement.
+            — an income of {fmt(firstTaxCappedIncome)}/yr{' '}
+            {capStartsLater ? `at age ${firstTaxCappedAge}` : 'in your first year of retirement'}.
           </p>
         </div>
       )}
@@ -213,14 +236,22 @@ export default function ResultPanel({ result, inputs }) {
                   <td>Annual State Pension (today&rsquo;s money)</td>
                   <td>{fmt(statePension)}/yr</td>
                 </tr>
-                <tr>
-                  <td>Phase 1: retirement → age {statePensionAge} (no State Pension)</td>
-                  <td>{phase1Years} yrs — pot funds {fmt(annualDrawdown)}/yr</td>
-                </tr>
-                <tr>
-                  <td>Phase 2: age {statePensionAge} → target age (with State Pension)</td>
-                  <td>{phase2Years} yrs — pot funds {fmt(Math.max(0, annualDrawdown - statePension))}/yr</td>
-                </tr>
+                {phase1Years > 0 && (
+                  <tr>
+                    <td>
+                      Before State Pension: age {retirementAge} → {retirementAge + phase1Years}
+                    </td>
+                    <td>{phase1Years} yrs — pot funds {fmt(annualDrawdown)}/yr</td>
+                  </tr>
+                )}
+                {phase2Years > 0 && (
+                  <tr>
+                    <td>
+                      With State Pension: age {retirementAge + phase1Years} → {targetAge}
+                    </td>
+                    <td>{phase2Years} yrs — pot funds {fmt(Math.max(0, annualDrawdown - statePension))}/yr</td>
+                  </tr>
+                )}
               </>
             ) : (
               <tr>
@@ -263,13 +294,16 @@ export default function ResultPanel({ result, inputs }) {
             </tr>
             <tr>
               <td>Tax-free share of each pension withdrawal</td>
-              <td>{pct(taxFreeShare)}</td>
+              <td>
+                {pct(taxFreeShare)}
+                {taxFreeCashEndAge !== null && ` (allowance runs out at age ${taxFreeCashEndAge})`}
+              </td>
             </tr>
             <tr>
               <td>Desired income pushes taxable income over the threshold?</td>
               <td>
                 {taxBreachesThreshold
-                  ? `Yes ⚠️${firstTaxCappedAge > retirementAge ? ` (from age ${firstTaxCappedAge})` : ''}`
+                  ? `Yes ⚠️${capStartsLater ? ` (from age ${firstTaxCappedAge})` : ''}`
                   : 'No ✅'}
               </td>
             </tr>
@@ -365,7 +399,7 @@ export default function ResultPanel({ result, inputs }) {
             </tr>
             <tr>
               <td>Current pot funds your {fmt(annualDrawdown)}/yr income</td>
-              <td>{untilLabel(depletionAgeCurrentPot)}</td>
+              <td>{untilLabel(depletionAgeCurrentPot, retirementAge)}</td>
             </tr>
             {actualDepletionAge !== Infinity && Math.abs(actualDepletionAge - targetAge) > 0.5 && (
               <tr>
@@ -426,7 +460,8 @@ export default function ResultPanel({ result, inputs }) {
           <li>
             Tax-free cash: up to {MAX_TAX_FREE_PCT}% of the pot, capped by the {fmt(TAX_FREE_LUMP_SUM)}{' '}
             Lump Sum Allowance, which is fixed in cash terms. Any tax-free cash not taken upfront is
-            assumed to be spread across withdrawals (UFPLS-style).
+            assumed to be spread across withdrawals (UFPLS-style) until the allowance is used up;
+            withdrawals after that are fully taxable.
           </li>
           <li>
             Minimum pension age: 55, rising to 57 from 6 April 2028. Protected pension ages

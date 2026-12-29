@@ -79,7 +79,6 @@ const FIELDS = [
     step: 0.1,
     placeholder: 'e.g. 5',
     unit: '%/year',
-    suffix: true,
   },
   {
     id: 'inflationPct',
@@ -90,7 +89,6 @@ const FIELDS = [
     step: 0.1,
     placeholder: 'e.g. 2.5',
     unit: '%/year',
-    suffix: true,
   },
 ];
 
@@ -98,7 +96,9 @@ export default function InputForm({ onCalculate }) {
   const [values, setValues] = useState(DEFAULTS);
   const [errors, setErrors] = useState({});
 
-  function validate(vals) {
+  // `lumpSumUnreadable`: the browser reports text it can't parse as an empty value, which would
+  // otherwise pass as "no lump sum".
+  function validate(vals, lumpSumUnreadable) {
     const errs = {};
     const age = Number(vals.currentAge);
     const retAge = Number(vals.retirementAge);
@@ -109,16 +109,17 @@ export default function InputForm({ onCalculate }) {
     const inflation = Number(vals.inflationPct);
     const ls = vals.lumpSumPct === '' ? 0 : Number(vals.lumpSumPct);
 
-    if (!vals.currentAge || isNaN(age) || age < 16 || age > 74)
-      errs.currentAge = 'Enter an age between 16 and 74.';
-    if (!vals.retirementAge || isNaN(retAge) || retAge < 55 || retAge > 90)
-      errs.retirementAge = 'Enter a retirement age between 55 and 90.';
+    // The projection runs in whole years, so ages must be whole numbers.
+    if (!vals.currentAge || !Number.isInteger(age) || age < 16 || age > 74)
+      errs.currentAge = 'Enter a whole-number age between 16 and 74.';
+    if (!vals.retirementAge || !Number.isInteger(retAge) || retAge < 55 || retAge > 90)
+      errs.retirementAge = 'Enter a whole-number retirement age between 55 and 90.';
     if (!errs.currentAge && !errs.retirementAge && retAge <= age)
       errs.retirementAge = 'Retirement age must be greater than your current age.';
     if (!errs.currentAge && !errs.retirementAge && retAge < minimumPensionAge(age, retAge))
       errs.retirementAge = `You'd retire after 6 April 2028, when the minimum pension age rises to ${minimumPensionAge(age, retAge)}.`;
-    if (!vals.targetAge || isNaN(targetAge) || targetAge < 56 || targetAge > 120)
-      errs.targetAge = 'Enter a target age between 56 and 120.';
+    if (!vals.targetAge || !Number.isInteger(targetAge) || targetAge < 56 || targetAge > 120)
+      errs.targetAge = 'Enter a whole-number target age between 56 and 120.';
     if (!errs.retirementAge && !errs.targetAge && targetAge <= retAge)
       errs.targetAge = 'Target age must be greater than your retirement age.';
     if (vals.currentPot === '' || isNaN(pot) || pot < 0)
@@ -132,10 +133,8 @@ export default function InputForm({ onCalculate }) {
     if (!errs.growthRatePct && !errs.inflationPct && inflation >= rate)
       errs.inflationPct = 'Inflation must be lower than the growth rate.';
 
-    if (vals.lumpSumPct !== '' && !isNaN(ls)) {
-      if (ls < 0 || ls > MAX_TAX_FREE_PCT)
-        errs.lumpSumPct = `Enter a percentage between 0 and ${MAX_TAX_FREE_PCT}.`;
-    }
+    if (lumpSumUnreadable || isNaN(ls) || ls < 0 || ls > MAX_TAX_FREE_PCT)
+      errs.lumpSumPct = `Enter a percentage between 0 and ${MAX_TAX_FREE_PCT}.`;
 
     return errs;
   }
@@ -157,7 +156,7 @@ export default function InputForm({ onCalculate }) {
 
   function handleSubmit(e) {
     e.preventDefault();
-    const errs = validate(values);
+    const errs = validate(values, e.currentTarget.elements.lumpSumPct.validity.badInput);
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
       return;
@@ -177,7 +176,7 @@ export default function InputForm({ onCalculate }) {
 
   return (
     <form className="input-form" onSubmit={handleSubmit} noValidate>
-      {FIELDS.map(({ id, label, hint, type, min, max, step, placeholder, unit, prefix, suffix }) => (
+      {FIELDS.map(({ id, label, hint, type, min, max, step, placeholder, unit, prefix }) => (
         <div key={id} className={`field${errors[id] ? ' field--error' : ''}`}>
           <label htmlFor={id}>
             {label}
@@ -198,7 +197,6 @@ export default function InputForm({ onCalculate }) {
               aria-describedby={errors[id] ? `${id}-error` : undefined}
             />
             {!prefix && <span className="input-adornment input-adornment--suffix">{unit}</span>}
-            {suffix && <span className="input-adornment input-adornment--suffix">%</span>}
           </div>
           {errors[id] && (
             <p id={`${id}-error`} className="field-error" role="alert">
